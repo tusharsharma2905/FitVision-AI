@@ -76,11 +76,13 @@ user_goal = st.sidebar.selectbox(
 user_id = get_or_create_user(username=username, goal=user_goal)
 
 st.sidebar.markdown("---")
-st.sidebar.info("**FitVision AI v2.0**\nPowered by MediaPipe Tasks API & Scikit-Learn ML")
+st.sidebar.info(
+    "💡 **Performance Tip:** For ultra-smooth zero-lag streaming, connect your phone via USB or use Camera 0."
+)
 
 
 # ==========================================
-# PAGE 1: LIVE WORKOUT STUDIO
+# PAGE 1: LIVE WORKOUT STUDIO (OPTIMIZED)
 # ==========================================
 if nav_page == "🏋️ Live Workout Studio":
     st.title("🏋️ Live Workout Studio")
@@ -96,7 +98,7 @@ if nav_page == "🏋️ Live Workout Studio":
     with col_setup2:
         camera_choice = st.selectbox(
             "Camera Source",
-            ["Camera 0 (Laptop Webcam - Recommended)", "Camera 1 (External / Phone Camera)"],
+            ["Camera 0 (Laptop Webcam - Fast & Low Latency)", "Camera 1 (External / Phone Camera)"],
             index=0,
         )
         cam_idx = 0 if "0" in camera_choice else 1
@@ -109,7 +111,6 @@ if nav_page == "🏋️ Live Workout Studio":
     with col_btn2:
         stop_btn = st.button("⏹️ Stop & Save Session", use_container_width=True)
 
-    # Placeholders for real-time video and dashboard KPIs
     video_col, metrics_col = st.columns([3, 2])
 
     with metrics_col:
@@ -127,7 +128,7 @@ if nav_page == "🏋️ Live Workout Studio":
         video_placeholder = st.empty()
 
     if start_btn:
-        cap, active_idx = get_webcam(preferred_indices=(cam_idx, 0, 1))
+        cap, active_idx = get_webcam(preferred_indices=(cam_idx, 0, 1), target_width=540)
         if cap is None:
             st.error("Failed to connect to video stream. Ensure camera permissions are granted.")
         else:
@@ -138,8 +139,10 @@ if nav_page == "🏋️ Live Workout Studio":
             session_start_time = datetime.now()
             last_ts_ms = 0
             session_scores = []
+            frame_idx = 0
+            prev_counter = 0
 
-            st.toast(f"Connected to Camera {active_idx}. Workout session in progress!", icon="🔥")
+            st.toast(f"Connected to Camera {active_idx}. Workout session started!", icon="🔥")
 
             try:
                 while True:
@@ -150,6 +153,12 @@ if nav_page == "🏋️ Live Workout Studio":
 
                     frame = cv2.flip(frame, 1)
                     h, w = frame.shape[:2]
+
+                    # Downscale for lightweight WebSocket streaming
+                    if w > 540:
+                        scale = 540 / w
+                        frame = cv2.resize(frame, (540, int(h * scale)), interpolation=cv2.INTER_LINEAR)
+                        h, w = frame.shape[:2]
 
                     rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
@@ -176,30 +185,32 @@ if nav_page == "🏋️ Live Workout Studio":
                                 if ml_pred.exercise_name.lower() != current_exercise.name.lower():
                                     current_exercise = create_exercise(ml_pred.exercise_name)
 
-                        # Update UI KPIs
-                        kpi_reps.metric(label="Reps Completed", value=feedback.counter)
-                        kpi_stage.metric(label="Movement Stage", value=feedback.stage.upper())
-                        kpi_score.metric(label="Live Form Score", value=f"{feedback.live_form_score}%")
-                        last_str = f"{feedback.last_rep_score}%" if feedback.last_rep_score else "--"
-                        kpi_last.metric(label="Last Rep Score", value=last_str)
+                        # Throttle DOM re-renders to every 5 frames or on rep completion to kill WebSocket congestion
+                        frame_idx += 1
+                        if frame_idx % 5 == 0 or feedback.counter != prev_counter:
+                            prev_counter = feedback.counter
+                            kpi_reps.metric(label="Reps Completed", value=feedback.counter)
+                            kpi_stage.metric(label="Movement Stage", value=feedback.stage.upper())
+                            kpi_score.metric(label="Live Form Score", value=f"{feedback.live_form_score}%")
+                            last_str = f"{feedback.last_rep_score}%" if feedback.last_rep_score else "--"
+                            kpi_last.metric(label="Last Rep Score", value=last_str)
 
-                        # Form breakdown display
-                        metrics_html = "<div style='background-color:#1e1e1e; padding:10px; border-radius:8px;'>"
-                        for lbl, val, col in feedback.form_metrics:
-                            c_hex = f"#{col[2]:02x}{col[1]:02x}{col[0]:02x}"
-                            metrics_html += f"<p style='margin:4px 0; color:{c_hex}; font-weight:bold;'>{lbl}: {val}</p>"
-                        if ml_pred:
-                            metrics_html += f"<p style='margin:4px 0; color:#00e6ff;'>AI Detected: {ml_pred.exercise_name.upper()} ({int(ml_pred.exercise_confidence*100)}%)</p>"
-                        metrics_html += "</div>"
-                        form_metric_placeholder.markdown(metrics_html, unsafe_allow_html=True)
-
-                        tip_placeholder.info(f"💡 **Coach Tip:** {feedback.feedback_message}")
+                            metrics_html = "<div style='background-color:#1e1e1e; padding:10px; border-radius:8px;'>"
+                            for lbl, val, col in feedback.form_metrics:
+                                c_hex = f"#{col[2]:02x}{col[1]:02x}{col[0]:02x}"
+                                metrics_html += f"<p style='margin:4px 0; color:{c_hex}; font-weight:bold;'>{lbl}: {val}</p>"
+                            if ml_pred:
+                                metrics_html += f"<p style='margin:4px 0; color:#00e6ff;'>AI Detected: {ml_pred.exercise_name.upper()} ({int(ml_pred.exercise_confidence*100)}%)</p>"
+                            metrics_html += "</div>"
+                            form_metric_placeholder.markdown(metrics_html, unsafe_allow_html=True)
+                            tip_placeholder.info(f"💡 **Coach Tip:** {feedback.feedback_message}")
 
                         if feedback.last_rep_score:
                             session_scores.append(feedback.last_rep_score)
 
-                    # Stream video frame to Streamlit
-                    video_placeholder.image(frame, channels="BGR", use_container_width=True)
+                    # Encode to compressed JPEG bytes to reduce transmission size by 90%
+                    _, jpeg_buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+                    video_placeholder.image(jpeg_buf.tobytes(), use_container_width=True)
 
             finally:
                 cap.release()
