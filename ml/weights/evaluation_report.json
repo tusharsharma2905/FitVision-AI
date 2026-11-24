@@ -1,0 +1,41 @@
+{
+  "timestamp": "2026-11-24 16:28:44",
+  "total_samples": 900,
+  "feature_dim": 47,
+  "exercise_classification": {
+    "Random Forest": {
+      "accuracy_mean": 0.9488888888888889,
+      "accuracy_std": 0.01699673171197594,
+      "f1_macro": 0.9482493078276593,
+      "precision_macro": 0.9545576883375549,
+      "recall_macro": 0.9488888888888889,
+      "avg_latency_ms": 37.505
+    },
+    "Support Vector Machine (SVM)": {
+      "accuracy_mean": 0.8988888888888891,
+      "accuracy_std": 0.015071844406945053,
+      "f1_macro": 0.8952309158174406,
+      "precision_macro": 0.9202457288672605,
+      "recall_macro": 0.8988888888888891,
+      "avg_latency_ms": 0.511
+    }
+  },
+  "form_classification": {
+    "Random Forest": {
+      "accuracy_mean": 0.6277777777777778,
+      "accuracy_std": 0.025337231668869725,
+      "f1_macro": 0.39112333019630324,
+      "precision_macro": 0.6874174627220168,
+      "recall_macro": 0.3664249506673186,
+      "avg_latency_ms": 39.085
+    },
+    "Support Vector Machine (SVM)": {
+      "accuracy_mean": 0.6444444444444445,
+      "accuracy_std": 0.0195631298462878,
+      "f1_macro": 0.38972976546745286,
+      "precision_macro": 0.8435100130820622,
+      "recall_macro": 0.36556468730857683,
+      "avg_latency_ms": 0.585
+    }
+  }
+}
