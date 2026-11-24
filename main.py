@@ -1,5 +1,6 @@
 import sys
 import time
+from datetime import datetime
 import cv2
 import mediapipe as mp
 from mediapipe.tasks import python
@@ -8,6 +9,7 @@ from mediapipe.tasks.python import vision
 from utils import get_webcam, draw_skeleton
 from exercises import EXERCISE_CLASSES, create_exercise, ExerciseFeedback
 from ml.predictor import ExercisePredictor, MLPrediction
+from database.db import get_or_create_user, log_workout_session
 
 
 # ==========================================
@@ -313,6 +315,9 @@ def main():
 
     print_startup_banner(current_exercise.name, active_cam_idx)
 
+    session_start_time = datetime.now()
+    session_history = {}
+
     frame_count = 0
     start_time = time.time()
     last_timestamp_ms = 0
@@ -465,6 +470,36 @@ def main():
                 print(f"[FitVision AI] Switched exercise to: {current_exercise.name}")
 
     finally:
+        session_end_time = datetime.now()
+
+        # Archive active exercise stats into session history
+        if current_exercise.counter > 0:
+            last_score = current_exercise.last_rep_score or current_exercise.live_form_score
+            session_history[current_exercise.name] = {
+                "reps": current_exercise.counter,
+                "avg_form_score": float(last_score),
+                "best_form_score": float(last_score),
+                "primary_defect": "None",
+            }
+
+        # Automatically persist completed workout session to SQLite
+        if session_history:
+            try:
+                user_id = get_or_create_user(username="Athlete")
+                exercise_data = [
+                    {
+                        "name": ex_name,
+                        "reps": d["reps"],
+                        "avg_form_score": d["avg_form_score"],
+                        "best_form_score": d["best_form_score"],
+                        "primary_defect": d["primary_defect"],
+                    }
+                    for ex_name, d in session_history.items()
+                ]
+                log_workout_session(user_id, session_start_time, session_end_time, exercise_data)
+            except Exception as e:
+                print(f"[FitVision DB] Notice: Session logging skipped: {e}")
+
         if cap is not None:
             cap.release()
         cv2.destroyAllWindows()
