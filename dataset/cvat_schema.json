@@ -1,0 +1,97 @@
+{
+  "name": "FitVision AI - Exercise Form Analysis Dataset",
+  "version": "1.0",
+  "description": "CVAT annotation schema for real-time exercise form analysis, rep phase tracking, and biomechanical error classification.",
+  "labels": [
+    {
+      "name": "exerciser",
+      "color": "#00ffcc",
+      "type": "skeleton",
+      "sublabels": [
+        {"name": "nose", "type": "points"},
+        {"name": "left_eye", "type": "points"},
+        {"name": "right_eye", "type": "points"},
+        {"name": "left_ear", "type": "points"},
+        {"name": "right_ear", "type": "points"},
+        {"name": "left_shoulder", "type": "points"},
+        {"name": "right_shoulder", "type": "points"},
+        {"name": "left_elbow", "type": "points"},
+        {"name": "right_elbow", "type": "points"},
+        {"name": "left_wrist", "type": "points"},
+        {"name": "right_wrist", "type": "points"},
+        {"name": "left_hip", "type": "points"},
+        {"name": "right_hip", "type": "points"},
+        {"name": "left_knee", "type": "points"},
+        {"name": "right_knee", "type": "points"},
+        {"name": "left_ankle", "type": "points"},
+        {"name": "right_ankle", "type": "points"}
+      ],
+      "attributes": [
+        {
+          "name": "exercise_type",
+          "input_type": "select",
+          "mutable": false,
+          "values": ["squat", "pushup", "lunge", "bicep_curl", "shoulder_press"],
+          "default_value": "squat"
+        },
+        {
+          "name": "rep_phase",
+          "input_type": "select",
+          "mutable": true,
+          "values": [
+            "neutral_start",
+            "eccentric",
+            "inflection_point",
+            "concentric",
+            "rep_complete"
+          ],
+          "default_value": "neutral_start"
+        },
+        {
+          "name": "form_quality",
+          "input_type": "select",
+          "mutable": true,
+          "values": ["correct", "acceptable", "incorrect"],
+          "default_value": "correct"
+        },
+        {
+          "name": "error_depth",
+          "input_type": "checkbox",
+          "mutable": true,
+          "default_value": "false"
+        },
+        {
+          "name": "error_knee_valgus",
+          "input_type": "checkbox",
+          "mutable": true,
+          "default_value": "false"
+        },
+        {
+          "name": "error_excessive_lean",
+          "input_type": "checkbox",
+          "mutable": true,
+          "default_value": "false"
+        },
+        {
+          "name": "error_elbow_swing",
+          "input_type": "checkbox",
+          "mutable": true,
+          "default_value": "false"
+        },
+        {
+          "name": "error_plank_sag",
+          "input_type": "checkbox",
+          "mutable": true,
+          "default_value": "false"
+        },
+        {
+          "name": "camera_view",
+          "input_type": "select",
+          "mutable": false,
+          "values": ["frontal", "sagittal_left", "sagittal_right", "oblique_45"],
+          "default_value": "frontal"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "split": "train",
+  "total": 1,
+  "samples": [
+    {
+      "sample_id": "TEST_P01_squat_correct_001",
+      "subject_id": "TEST_P01",
+      "exercise": "squats",
+      "form_label": "correct",
+      "camera_view": "frontal",
+      "created_at": "2026-11-24T16:17:54.745244",
+      "fps": 30.0,
+      "frame_count": 10,
+      "resolution": {
+        "width": 160,
+        "height": 120
+      },
+      "video_file": "videos/TEST_P01_squat_correct_001.mp4",
+      "landmarks_csv": "landmarks/TEST_P01_squat_correct_001.csv",
+      "landmarks_json": "landmarks/TEST_P01_squat_correct_001.json"
+    }
+  ]
+}

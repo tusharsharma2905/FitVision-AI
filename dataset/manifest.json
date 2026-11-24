@@ -1,0 +1,14 @@
+{
+  "dataset_name": "FitVision AI Benchmark Dataset",
+  "version": "1.0",
+  "created_at": "2026-11-24",
+  "exercises_supported": [
+    "squat",
+    "pushup",
+    "lunge",
+    "bicep_curl",
+    "shoulder_press"
+  ],
+  "total_samples": 0,
+  "samples": []
+}
