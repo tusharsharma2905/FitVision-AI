@@ -3,6 +3,8 @@ import time
 from datetime import datetime
 import cv2
 import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
 import uvicorn
 from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
@@ -32,13 +34,13 @@ class GlobalWorkoutState:
 
     def init_engine(self):
         if self.landmarker is None:
-            base_options = mp.tasks.python.BaseOptions(model_asset_path=MODEL_PATH)
-            options = mp.tasks.python.vision.PoseLandmarkerOptions(
+            base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
+            options = vision.PoseLandmarkerOptions(
                 base_options=base_options,
-                running_mode=mp.tasks.python.vision.RunningMode.VIDEO,
+                running_mode=vision.RunningMode.VIDEO,
                 num_poses=1,
             )
-            self.landmarker = mp.tasks.python.vision.PoseLandmarker.create_from_options(options)
+            self.landmarker = vision.PoseLandmarker.create_from_options(options)
 
         if self.cap is None or not self.cap.isOpened():
             self.cap, active_idx = get_webcam(preferred_indices=(self.camera_idx, 0, 1), target_width=540)
