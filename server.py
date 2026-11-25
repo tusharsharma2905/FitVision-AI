@@ -62,6 +62,7 @@ class UnifiedWorkoutEngine:
         self.latest_jpeg = None
         self.frame_id = 0
         self.worker_thread = None
+        self.completed_exercises = {}
 
     def init_camera_and_pipeline(self):
         with self.lock:
@@ -170,14 +171,82 @@ class UnifiedWorkoutEngine:
         return self.camera_idx
 
     def switch_exercise(self, name: str):
-        self.exercise = create_exercise(name)
-        self.exercise_name = self.exercise.name
-        self.session_scores.clear()
+        with self.lock:
+            # Preserve completed reps and scores for previous exercise before switching
+            if self.exercise and self.exercise.counter > 0:
+                prev_name = self.exercise.name
+                if prev_name not in self.completed_exercises:
+                    self.completed_exercises[prev_name] = {"reps": 0, "scores": []}
+                self.completed_exercises[prev_name]["reps"] += self.exercise.counter
+                self.completed_exercises[prev_name]["scores"].extend(self.session_scores)
+
+            self.exercise = create_exercise(name)
+            self.exercise_name = self.exercise.name
+            self.session_scores.clear()
+            self.current_feedback = None
         return self.exercise_name
 
     def reset_reps(self):
-        self.exercise.reset()
-        self.session_scores.clear()
+        with self.lock:
+            self.exercise.reset()
+            self.session_scores.clear()
+            self.completed_exercises.clear()
+            self.current_feedback = None
+
+    def save_workout_session(self):
+        with self.lock:
+            # Flush current exercise into completed exercises dictionary
+            if self.exercise and self.exercise.counter > 0:
+                curr_name = self.exercise.name
+                if curr_name not in self.completed_exercises:
+                    self.completed_exercises[curr_name] = {"reps": 0, "scores": []}
+                self.completed_exercises[curr_name]["reps"] += self.exercise.counter
+                self.completed_exercises[curr_name]["scores"].extend(self.session_scores)
+
+            records = []
+            total_reps = 0
+            all_scores = []
+            for ex_name, ex_data in self.completed_exercises.items():
+                r = ex_data["reps"]
+                scs = ex_data["scores"]
+                if r > 0:
+                    avg_sc = round(sum(scs) / len(scs), 1) if scs else 100.0
+                    best_sc = max(scs) if scs else 100.0
+                    records.append({
+                        "name": ex_name,
+                        "reps": r,
+                        "avg_form_score": avg_sc,
+                        "best_form_score": best_sc,
+                        "primary_defect": "None",
+                    })
+                    total_reps += r
+                    all_scores.extend(scs)
+
+            if total_reps == 0 or not records:
+                return {"status": "empty", "message": "⚠️ Complete at least 1 rep first to record a session!"}
+
+            overall_avg = round(sum(all_scores) / len(all_scores), 1) if all_scores else 100.0
+            session_id = log_workout_session(
+                self.user_id,
+                self.session_start,
+                datetime.now(),
+                records,
+            )
+
+            # Reset session counters after successful database persistence
+            self.exercise.reset()
+            self.session_scores.clear()
+            self.completed_exercises.clear()
+            self.current_feedback = None
+            self.session_start = datetime.now()
+
+            return {
+                "status": "saved",
+                "session_id": session_id,
+                "total_reps": total_reps,
+                "avg_score": overall_avg,
+                "exercises_count": len(records),
+            }
 
     def toggle_auto_ai(self):
         self.auto_ai_mode = not self.auto_ai_mode
@@ -227,10 +296,12 @@ async def api_current_frame(request):
 
 async def api_live_stats(request):
     fb = engine.current_feedback
-    if fb:
+    # Always use active exercise counter as the ground truth
+    current_reps = engine.exercise.counter
+    if fb and fb.exercise_name == engine.exercise.name:
         return JSONResponse({
             "exercise": fb.exercise_name,
-            "reps": fb.counter,
+            "reps": current_reps,
             "stage": fb.stage.upper(),
             "live_score": fb.live_form_score,
             "last_score": fb.last_rep_score if fb.last_rep_score is not None else "--",
@@ -242,7 +313,7 @@ async def api_live_stats(request):
         })
     return JSONResponse({
         "exercise": engine.exercise.name,
-        "reps": engine.exercise.counter,
+        "reps": current_reps,
         "stage": engine.exercise.stage.upper(),
         "live_score": 100,
         "last_score": "--",
@@ -279,25 +350,8 @@ async def api_reset_reps(request):
 
 
 async def api_save_session(request):
-    reps = engine.exercise.counter
-    if reps > 0:
-        avg_sc = round(sum(engine.session_scores) / len(engine.session_scores), 1) if engine.session_scores else 100.0
-        session_id = log_workout_session(
-            engine.user_id,
-            engine.session_start,
-            datetime.now(),
-            [{
-                "name": engine.exercise.name,
-                "reps": reps,
-                "avg_form_score": avg_sc,
-                "best_form_score": max(engine.session_scores) if engine.session_scores else 100.0,
-                "primary_defect": "None",
-            }],
-        )
-        engine.reset_reps()
-        engine.session_start = datetime.now()
-        return JSONResponse({"status": "saved", "session_id": session_id, "reps": reps, "avg_score": avg_sc})
-    return JSONResponse({"status": "skipped", "reason": "No reps completed yet"})
+    result = engine.save_workout_session()
+    return JSONResponse(result)
 
 
 async def api_analytics(request):
@@ -723,11 +777,13 @@ UNIFIED_DASHBOARD_HTML = """
             btn.classList.add('active');
         }
 
+        let toastTimeout = null;
         function showToast(msg) {
             const t = document.getElementById('toast');
             t.innerText = msg;
             t.style.display = 'block';
-            setTimeout(() => { t.style.display = 'none'; }, 2800);
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => { t.style.display = 'none'; }, 3200);
         }
 
         async function switchEx(name, btn) {
@@ -765,17 +821,32 @@ UNIFIED_DASHBOARD_HTML = """
         }
 
         async function resetReps() {
-            await fetch('/api/reset_reps', {method: 'POST'});
-            showToast('Rep counter reset.');
+            document.getElementById('kpi-reps').innerText = '0';
+            document.getElementById('kpi-stage').innerText = 'UP';
+            document.getElementById('kpi-last-score').innerText = '--';
+            try {
+                const res = await fetch('/api/reset_reps', {method: 'POST'});
+                showToast('🔄 Rep counter reset to 0');
+            } catch (e) {
+                showToast('❌ Failed to reset reps');
+            }
         }
 
         async function saveSession() {
-            const res = await fetch('/api/save_session', {method: 'POST'});
-            const data = await res.json();
-            if (data.status === 'saved') {
-                showToast(`Saved! ${data.reps} reps (Form: ${data.avg_score}%)`);
-            } else {
-                showToast('No completed reps to save.');
+            try {
+                const res = await fetch('/api/save_session', {method: 'POST'});
+                const data = await res.json();
+                if (data.status === 'saved') {
+                    document.getElementById('kpi-reps').innerText = '0';
+                    document.getElementById('kpi-stage').innerText = 'UP';
+                    document.getElementById('kpi-last-score').innerText = '--';
+                    showToast(`✅ Saved! ${data.total_reps} reps logged (${data.avg_score}% Avg Form)`);
+                    loadAnalytics();
+                } else {
+                    showToast(data.message || '⚠️ Complete at least 1 rep first to record a session!');
+                }
+            } catch (e) {
+                showToast('❌ Error saving workout session');
             }
         }
 
