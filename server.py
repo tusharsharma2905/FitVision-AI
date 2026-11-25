@@ -3,6 +3,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime
 from typing import Optional
@@ -57,33 +58,115 @@ class UnifiedWorkoutEngine:
         self.last_ai_candidate = None
         self.current_feedback = None
         self.user_id = get_or_create_user("Athlete", "Form & Hypertrophy")
+        self.lock = threading.Lock()
+        self.latest_jpeg = None
+        self.frame_id = 0
+        self.worker_thread = None
 
     def init_camera_and_pipeline(self):
-        if self.landmarker is None:
-            base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
-            options = vision.PoseLandmarkerOptions(
-                base_options=base_options,
-                running_mode=vision.RunningMode.VIDEO,
-                num_poses=1,
-                min_pose_detection_confidence=0.5,
-                min_pose_presence_confidence=0.5,
-                min_tracking_confidence=0.5,
-            )
-            self.landmarker = vision.PoseLandmarker.create_from_options(options)
+        with self.lock:
+            if self.landmarker is None:
+                base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
+                options = vision.PoseLandmarkerOptions(
+                    base_options=base_options,
+                    running_mode=vision.RunningMode.VIDEO,
+                    num_poses=1,
+                    min_pose_detection_confidence=0.5,
+                    min_pose_presence_confidence=0.5,
+                    min_tracking_confidence=0.5,
+                )
+                self.landmarker = vision.PoseLandmarker.create_from_options(options)
 
-        if self.cap is None or not self.cap.isOpened():
-            self.cap, active_idx = get_webcam(preferred_indices=(self.camera_idx, 0, 1), target_width=540)
-            self.camera_idx = active_idx
-            self.session_start = datetime.now()
+            if self.cap is None or not self.cap.isOpened():
+                self.cap, active_idx = get_webcam(preferred_indices=(self.camera_idx, 0, 1), target_width=540)
+                self.camera_idx = active_idx
+                self.session_start = datetime.now()
+
+            if self.worker_thread is None or not self.worker_thread.is_alive():
+                self.worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
+                self.worker_thread.start()
+
+    def _worker_loop(self):
+        """Dedicated real-time worker loop: capture -> MediaPipe -> Draw -> JPEG with hardware pacing."""
+        while self.is_running:
+            if self.cap is None:
+                time.sleep(0.02)
+                continue
+
+            ret, frame = self.cap.read()
+            if not ret or frame is None:
+                time.sleep(0.01)
+                continue
+
+            t_start = time.time()
+            frame = cv2.flip(frame, 1)
+            h, w = frame.shape[:2]
+
+            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+
+            now_ms = int(time.time() * 1000)
+            if now_ms <= self.last_ts_ms:
+                now_ms = self.last_ts_ms + 1
+            self.last_ts_ms = now_ms
+
+            try:
+                res = self.landmarker.detect_for_video(mp_image, now_ms)
+            except Exception:
+                res = None
+
+            ml_pred = None
+            if res and res.pose_landmarks and len(res.pose_landmarks) > 0:
+                lms = res.pose_landmarks[0]
+                fb = self.exercise.process(lms, w, h)
+                self.current_feedback = fb
+                draw_skeleton(frame, lms, w, h, color=fb.skeleton_color)
+
+                if fb.last_rep_score:
+                    self.session_scores.append(fb.last_rep_score)
+
+                # AI Auto-Detection logic
+                if self.ml_predictor.is_ready():
+                    ml_pred = self.ml_predictor.predict(lms, w, h)
+                    if self.auto_ai_mode and ml_pred and ml_pred.exercise_confidence >= 0.85:
+                        pred_name = ml_pred.exercise_name
+                        if pred_name == self.last_ai_candidate:
+                            self.consistent_ai_preds += 1
+                        else:
+                            self.consistent_ai_preds = 1
+                            self.last_ai_candidate = pred_name
+
+                        if self.consistent_ai_preds >= 8 and pred_name.lower() != self.exercise.name.lower():
+                            self.switch_exercise(pred_name)
+                            self.consistent_ai_preds = 0
+
+            # Encode high-speed JPEG (quality 55 for instantaneous ~18KB frame delivery)
+            _, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 55])
+            with self.lock:
+                self.latest_jpeg = jpeg.tobytes()
+                self.frame_id += 1
+
+            # Native 30 FPS pacing to prevent CPU saturation and keep 0ms latency
+            elapsed = time.time() - t_start
+            if elapsed < 0.033:
+                time.sleep(0.033 - elapsed)
+
+    def get_latest_jpeg(self):
+        with self.lock:
+            return self.latest_jpeg, self.frame_id
 
     def switch_camera(self, new_idx: int):
         """Hot-swap active camera device without server restart."""
-        if self.cap is not None:
-            self.cap.release()
+        with self.lock:
+            old_cap = self.cap
             self.cap = None
+        if old_cap is not None:
+            old_cap.release()
         self.camera_idx = new_idx
-        self.cap, active_idx = get_webcam(preferred_indices=(new_idx, 0, 1), target_width=540)
-        self.camera_idx = active_idx
+        new_cap, active_idx = get_webcam(preferred_indices=(new_idx, 0, 1), target_width=540)
+        with self.lock:
+            self.cap = new_cap
+            self.camera_idx = active_idx
         return self.camera_idx
 
     def switch_exercise(self, name: str):
@@ -106,63 +189,16 @@ engine = UnifiedWorkoutEngine()
 
 
 def stream_generator():
-    """High-speed MJPEG frame generator with hardware-accelerated browser delivery."""
+    """High-speed MJPEG frame generator delivering freshest frame with 0 queue backlog."""
     engine.init_camera_and_pipeline()
-
+    last_fid = -1
     while engine.is_running:
-        if engine.cap is None:
-            time.sleep(0.02)
+        jpeg, fid = engine.get_latest_jpeg()
+        if jpeg is None or fid == last_fid:
+            time.sleep(0.015)
             continue
-
-        ret, frame = engine.cap.read()
-        if not ret or frame is None:
-            time.sleep(0.01)
-            continue
-
-        frame = cv2.flip(frame, 1)
-        h, w = frame.shape[:2]
-
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-
-        now_ms = int(time.time() * 1000)
-        if now_ms <= engine.last_ts_ms:
-            now_ms = engine.last_ts_ms + 1
-        engine.last_ts_ms = now_ms
-
-        try:
-            res = engine.landmarker.detect_for_video(mp_image, now_ms)
-        except Exception:
-            res = None
-
-        ml_pred = None
-        if res and res.pose_landmarks and len(res.pose_landmarks) > 0:
-            lms = res.pose_landmarks[0]
-            fb = engine.exercise.process(lms, w, h)
-            engine.current_feedback = fb
-            draw_skeleton(frame, lms, w, h, color=fb.skeleton_color)
-
-            if fb.last_rep_score:
-                engine.session_scores.append(fb.last_rep_score)
-
-            # AI Auto-Detection logic
-            if engine.ml_predictor.is_ready():
-                ml_pred = engine.ml_predictor.predict(lms, w, h)
-                if engine.auto_ai_mode and ml_pred and ml_pred.exercise_confidence >= 0.85:
-                    pred_name = ml_pred.exercise_name
-                    if pred_name == engine.last_ai_candidate:
-                        engine.consistent_ai_preds += 1
-                    else:
-                        engine.consistent_ai_preds = 1
-                        engine.last_ai_candidate = pred_name
-
-                    if engine.consistent_ai_preds >= 8 and pred_name.lower() != engine.exercise.name.lower():
-                        engine.switch_exercise(pred_name)
-                        engine.consistent_ai_preds = 0
-
-        # Lightweight 65% JPEG compression for instantaneous 60 FPS delivery
-        _, jpeg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
-        yield (b"--frame\r\n" b"Content-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n")
+        last_fid = fid
+        yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
 
 
 # ==========================================
@@ -171,6 +207,22 @@ def stream_generator():
 
 async def video_feed_route(request):
     return StreamingResponse(stream_generator(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+async def api_current_frame(request):
+    engine.init_camera_and_pipeline()
+    jpeg, _ = engine.get_latest_jpeg()
+    if jpeg is None:
+        return Response(status_code=204)
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
 
 
 async def api_live_stats(request):
@@ -403,8 +455,9 @@ UNIFIED_DASHBOARD_HTML = """
         }
         .ai-toggle-btn.active { background: var(--accent-orange); color: #000; font-weight: 700; border-color: var(--accent-orange); }
 
-        .video-display { width: 100%; min-height: 480px; background: #000; display: flex; align-items: center; justify-content: center; }
-        .video-display img { width: 100%; height: auto; display: block; object-fit: contain; }
+        .video-display { width: 100%; min-height: 480px; background: #000; display: flex; align-items: center; justify-content: center; position: relative; border-radius: 8px; overflow: hidden; }
+        .video-display canvas { width: 100%; height: auto; max-height: 520px; display: block; object-fit: contain; }
+        .video-display img { width: 100%; height: auto; max-height: 520px; display: block; object-fit: contain; }
 
         /* Stats Sidebar Panel */
         .stats-panel {
@@ -538,7 +591,8 @@ UNIFIED_DASHBOARD_HTML = """
                         </div>
                     </div>
                     <div class="video-display">
-                        <img src="/video_feed" alt="FitVision AI Live Stream">
+                        <canvas id="video-canvas"></canvas>
+                        <img id="video-feed-img" src="/video_feed" style="display:none;" alt="FitVision AI Live Stream">
                     </div>
                 </div>
 
@@ -725,6 +779,41 @@ UNIFIED_DASHBOARD_HTML = """
             }
         }
 
+        // Zero-Lag GPU Canvas Stream Renderer with Auto-Fallback
+        const vCanvas = document.getElementById('video-canvas');
+        const vCtx = vCanvas.getContext('2d');
+        const liveFeedImg = document.getElementById('video-feed-img');
+        const streamImg = new Image();
+        let isFramePending = false;
+        let useCanvas = true;
+
+        streamImg.onload = function() {
+            if (vCanvas.width !== streamImg.naturalWidth) {
+                vCanvas.width = streamImg.naturalWidth;
+                vCanvas.height = streamImg.naturalHeight;
+            }
+            vCtx.drawImage(streamImg, 0, 0);
+            isFramePending = false;
+            requestAnimationFrame(pullNextFrame);
+        };
+
+        streamImg.onerror = function() {
+            isFramePending = false;
+            if (useCanvas) {
+                useCanvas = false;
+                vCanvas.style.display = 'none';
+                liveFeedImg.style.display = 'block';
+            }
+        };
+
+        function pullNextFrame() {
+            if (isFramePending || !useCanvas) return;
+            isFramePending = true;
+            streamImg.src = '/api/current_frame?t=' + performance.now();
+        }
+
+        requestAnimationFrame(pullNextFrame);
+
         // Real-time telemetry poller (runs every 200ms)
         setInterval(async () => {
             try {
@@ -830,6 +919,7 @@ async def home_route(request):
 routes = [
     Route("/", home_route),
     Route("/video_feed", video_feed_route),
+    Route("/api/current_frame", api_current_frame),
     Route("/api/live_stats", api_live_stats),
     Route("/api/switch_exercise", api_switch_exercise, methods=["POST"]),
     Route("/api/switch_camera", api_switch_camera, methods=["POST"]),

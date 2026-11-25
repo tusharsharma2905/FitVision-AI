@@ -26,7 +26,10 @@ class ThreadedCamera:
             self.cap = cv2.VideoCapture(src)
 
         if self.cap.isOpened():
-            # Minimize driver buffer to 1 frame to kill latency
+            # Configure hardware for fast 30 FPS 640x480 streaming and kill buffer delay
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            self.cap.set(cv2.CAP_PROP_FPS, 30)
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
             # Test initial frame
@@ -50,19 +53,16 @@ class ThreadedCamera:
         return frame
 
     def _update(self):
-        """Worker loop constantly pulling and flushing frames so queue never accumulates."""
+        """Worker loop reading camera hardware at its native rate without CPU spin-lock."""
         while not self.stopped:
-            # Using grab() rapidly empties any driver FIFO queue so we always stay on live real-time
-            grabbed = self.cap.grab()
-            if grabbed:
-                ret, frame = self.cap.retrieve()
-                if ret and frame is not None:
-                    processed = self._process_frame(frame)
-                    with self.lock:
-                        self.ret = True
-                        self.frame = processed
+            ret, frame = self.cap.read()
+            if ret and frame is not None:
+                processed = self._process_frame(frame)
+                with self.lock:
+                    self.ret = True
+                    self.frame = processed
             else:
-                time.sleep(0.005)
+                time.sleep(0.01)
 
     def read(self):
         """Return the most recent processed frame with zero queue delay."""
