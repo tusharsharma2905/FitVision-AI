@@ -12,6 +12,7 @@ import cv2
 import mediapipe as mp
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
+import numpy as np
 import uvicorn
 from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse, Response
@@ -66,6 +67,7 @@ class UnifiedWorkoutEngine:
         self.frame_id = 0
         self.worker_thread = None
         self.completed_exercises = {}
+        self.camera_enabled = True
 
     def init_camera_and_pipeline(self):
         with self.lock:
@@ -93,6 +95,36 @@ class UnifiedWorkoutEngine:
     def _worker_loop(self):
         """Dedicated real-time worker loop: capture -> MediaPipe -> Draw -> JPEG with hardware pacing."""
         while self.is_running:
+            if not self.camera_enabled:
+                # Standby frame when camera is turned off
+                standby = np.zeros((360, 640, 3), dtype=np.uint8)
+                cv2.putText(
+                    standby,
+                    "CAMERA IS OFF",
+                    (200, 160),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.9,
+                    (70, 70, 70),
+                    2,
+                    cv2.LINE_AA,
+                )
+                cv2.putText(
+                    standby,
+                    "Click 'Cam: ON' in toolbar to resume feed",
+                    (150, 205),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.55,
+                    (130, 130, 130),
+                    1,
+                    cv2.LINE_AA,
+                )
+                _, jpeg = cv2.imencode(".jpg", standby, [int(cv2.IMWRITE_JPEG_QUALITY), 55])
+                with self.lock:
+                    self.latest_jpeg = jpeg.tobytes()
+                    self.frame_id += 1
+                time.sleep(0.1)
+                continue
+
             if self.cap is None:
                 time.sleep(0.02)
                 continue
@@ -256,6 +288,13 @@ class UnifiedWorkoutEngine:
         self.consistent_ai_preds = 0
         return self.auto_ai_mode
 
+    def toggle_camera(self):
+        with self.lock:
+            self.camera_enabled = not self.camera_enabled
+            if not self.camera_enabled:
+                self.current_feedback = None
+            return self.camera_enabled
+
 
 engine = UnifiedWorkoutEngine()
 
@@ -313,6 +352,7 @@ async def api_live_stats(request):
             "tip": fb.feedback_message,
             "auto_ai": engine.auto_ai_mode,
             "camera_idx": engine.camera_idx,
+            "camera_enabled": engine.camera_enabled,
         })
     return JSONResponse({
         "exercise": engine.exercise.name,
@@ -320,11 +360,12 @@ async def api_live_stats(request):
         "stage": engine.exercise.stage.upper(),
         "live_score": 100,
         "last_score": "--",
-        "metrics": [{"label": "Status", "val": "Step into camera frame"}],
+        "metrics": [{"label": "Status", "val": "Step into camera frame" if engine.camera_enabled else "Camera is OFF"}],
         "angles": [],
-        "tip": "Position your full body in view of the webcam",
+        "tip": "Position your full body in view of the webcam" if engine.camera_enabled else "Camera is turned off. Click 'Cam: ON' to activate.",
         "auto_ai": engine.auto_ai_mode,
         "camera_idx": engine.camera_idx,
+        "camera_enabled": engine.camera_enabled,
     })
 
 
@@ -340,6 +381,11 @@ async def api_switch_camera(request):
     idx = int(data.get("camera_idx", 0))
     active_idx = engine.switch_camera(idx)
     return JSONResponse({"status": "ok", "active_camera": active_idx})
+
+
+async def api_toggle_camera(request):
+    is_on = engine.toggle_camera()
+    return JSONResponse({"status": "ok", "camera_enabled": is_on, "active_camera": engine.camera_idx})
 
 
 async def api_toggle_auto_ai(request):
@@ -531,6 +577,27 @@ UNIFIED_DASHBOARD_HTML = """
             cursor: pointer;
         }
         .ai-toggle-btn.active { background: var(--accent-orange); color: #000; font-weight: 700; border-color: var(--accent-orange); }
+
+        .cam-power-btn {
+            background: var(--bg-card-subtle);
+            border: 1px solid var(--border-color);
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .cam-power-btn.active {
+            background: rgba(0, 240, 204, 0.15);
+            color: var(--primary);
+            border-color: var(--primary);
+        }
+        .cam-power-btn.off {
+            background: rgba(239, 68, 68, 0.15);
+            color: #ef4444;
+            border-color: #ef4444;
+        }
 
         .video-display { width: 100%; min-height: 480px; background: #000; display: flex; align-items: center; justify-content: center; position: relative; border-radius: 8px; overflow: hidden; }
         .video-display canvas { width: 100%; height: auto; max-height: 520px; display: block; object-fit: contain; }
@@ -804,9 +871,10 @@ UNIFIED_DASHBOARD_HTML = """
                         </div>
                         <div class="toolbar-right">
                             <button class="ai-toggle-btn" id="btn-auto-ai" onclick="toggleAutoAI()">[A] Auto AI: OFF</button>
-                            <select class="cam-select" onchange="switchCamera(this.value)">
-                                <option value="0">Camera 0 (Laptop)</option>
-                                <option value="1">Camera 1 (Phone)</option>
+                            <button class="cam-power-btn active" id="btn-cam-power" onclick="toggleCameraPower()">📷 Cam: ON</button>
+                            <select id="cam-select" class="cam-select" onchange="switchCamera(this.value)">
+                                <option value="0">Device Camera</option>
+                                <option value="1">Connected Camera</option>
                             </select>
                         </div>
                     </div>
@@ -1207,7 +1275,29 @@ UNIFIED_DASHBOARD_HTML = """
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({camera_idx: idx})
             });
-            showToast('Switched to Camera ' + idx);
+            const camLabel = (parseInt(idx) === 0) ? 'Device Camera' : 'Connected Camera';
+            showToast('Switched to ' + camLabel);
+        }
+
+        async function toggleCameraPower() {
+            try {
+                const res = await fetch('/api/toggle_camera', {method: 'POST'});
+                const data = await res.json();
+                const btn = document.getElementById('btn-cam-power');
+                if (data.camera_enabled) {
+                    btn.classList.add('active');
+                    btn.classList.remove('off');
+                    btn.innerText = '📷 Cam: ON';
+                    showToast('Camera Feed: ON');
+                } else {
+                    btn.classList.remove('active');
+                    btn.classList.add('off');
+                    btn.innerText = '🚫 Cam: OFF';
+                    showToast('Camera Feed: OFF (Standby)');
+                }
+            } catch (e) {
+                showToast('Failed to toggle camera power');
+            }
         }
 
         async function toggleAutoAI() {
@@ -1315,6 +1405,20 @@ UNIFIED_DASHBOARD_HTML = """
                     playWarningBeep();
                 }
                 prevScoreVal = data.live_score;
+
+                // Sync camera power button state
+                const camPowerBtn = document.getElementById('btn-cam-power');
+                if (camPowerBtn) {
+                    if (data.camera_enabled === false) {
+                        camPowerBtn.classList.remove('active');
+                        camPowerBtn.classList.add('off');
+                        camPowerBtn.innerText = '🚫 Cam: OFF';
+                    } else {
+                        camPowerBtn.classList.add('active');
+                        camPowerBtn.classList.remove('off');
+                        camPowerBtn.innerText = '📷 Cam: ON';
+                    }
+                }
 
                 let diagHtml = '';
                 if (data.metrics) {
@@ -1449,6 +1553,7 @@ routes = [
     Route("/api/live_stats", api_live_stats),
     Route("/api/switch_exercise", api_switch_exercise, methods=["POST"]),
     Route("/api/switch_camera", api_switch_camera, methods=["POST"]),
+    Route("/api/toggle_camera", api_toggle_camera, methods=["POST"]),
     Route("/api/toggle_auto_ai", api_toggle_auto_ai, methods=["POST"]),
     Route("/api/reset_reps", api_reset_reps, methods=["POST"]),
     Route("/api/save_session", api_save_session, methods=["POST"]),

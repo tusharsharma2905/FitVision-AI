@@ -98,10 +98,10 @@ if nav_page == "🏋️ Live Workout Studio":
     with col_setup2:
         camera_choice = st.selectbox(
             "Camera Source",
-            ["Camera 0 (Laptop Webcam - Fast & Low Latency)", "Camera 1 (External / Phone Camera)"],
+            ["Device Camera", "Connected Camera"],
             index=0,
         )
-        cam_idx = 0 if "0" in camera_choice else 1
+        cam_idx = 0 if camera_choice == "Device Camera" else 1
     with col_setup3:
         auto_ai_detect = st.checkbox("Enable AI Auto-Detect Exercise", value=False)
 
