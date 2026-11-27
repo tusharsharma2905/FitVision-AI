@@ -31,6 +31,9 @@ from database.db import (
     get_user_history,
     get_analytics_summary,
     get_ai_coaching_insights,
+    get_all_routines,
+    get_routine_by_id,
+    calculate_user_streak_and_achievements,
 )
 
 MODEL_PATH = "pose_landmarker_lite.task"
@@ -358,12 +361,32 @@ async def api_analytics(request):
     summary = get_analytics_summary(engine.user_id)
     history = get_user_history(engine.user_id)
     insights = get_ai_coaching_insights(engine.user_id)
+    streaks = calculate_user_streak_and_achievements(engine.user_id)
     return JSONResponse({
         "overall": summary["overall"],
         "exercise_breakdown": summary["exercise_breakdown"],
         "history": history[:15],
         "insights": insights,
+        "streaks": streaks,
     })
+
+
+async def api_routines(request):
+    routines = get_all_routines()
+    return JSONResponse(routines)
+
+
+async def api_routine_detail(request):
+    routine_id = int(request.path_params.get("id", 1))
+    routine = get_routine_by_id(routine_id)
+    if routine:
+        return JSONResponse(routine)
+    return JSONResponse({"error": "Routine not found"}, status_code=404)
+
+
+async def api_streaks(request):
+    data = calculate_user_streak_and_achievements(engine.user_id)
+    return JSONResponse(data)
 
 
 async def api_export_csv(request):
@@ -592,6 +615,130 @@ UNIFIED_DASHBOARD_HTML = """
         th { padding: 12px; background: var(--bg-card-subtle); color: var(--text-muted); font-weight: 600; border-bottom: 1px solid var(--border-color); }
         td { padding: 12px; border-bottom: 1px solid var(--border-color); }
 
+        /* Routine Program Bar */
+        .routine-bar {
+            background: #14171a;
+            border-bottom: 1px solid var(--border-color);
+            padding: 8px 16px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        .routine-select-wrap { display: flex; align-items: center; gap: 8px; }
+        .routine-pill {
+            background: rgba(0, 240, 204, 0.15);
+            color: var(--primary);
+            border: 1px solid rgba(0, 240, 204, 0.3);
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            text-transform: uppercase;
+        }
+        .routine-target {
+            background: rgba(255, 170, 0, 0.15);
+            color: var(--accent-orange);
+            border: 1px solid rgba(255, 170, 0, 0.3);
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+
+        /* Rest Timer Overlay */
+        .rest-overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(10, 12, 14, 0.88);
+            backdrop-filter: blur(6px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 50;
+        }
+        .rest-card {
+            background: #181b1f;
+            border: 2px solid var(--primary);
+            border-radius: 20px;
+            padding: 30px 40px;
+            text-align: center;
+            box-shadow: 0 0 40px rgba(0, 240, 204, 0.3);
+            max-width: 360px;
+            width: 90%;
+        }
+        .rest-badge {
+            background: var(--primary);
+            color: #000;
+            font-weight: 800;
+            font-size: 0.8rem;
+            padding: 4px 12px;
+            border-radius: 12px;
+            display: inline-block;
+            letter-spacing: 1px;
+            margin-bottom: 12px;
+        }
+        .rest-counter {
+            font-size: 4rem;
+            font-weight: 900;
+            color: var(--primary);
+            line-height: 1;
+            margin: 10px 0;
+            font-variant-numeric: tabular-nums;
+        }
+        .rest-sec-label { font-size: 0.75rem; color: var(--text-muted); font-weight: 700; letter-spacing: 1px; margin-bottom: 14px; }
+        .rest-next-step { font-size: 0.95rem; font-weight: 600; color: #fff; margin-bottom: 18px; }
+        .btn-skip-rest {
+            background: #272a2e;
+            color: #fff;
+            border: 1px solid #3d4247;
+            padding: 10px 20px;
+            border-radius: 8px;
+            font-weight: 700;
+            font-size: 0.85rem;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .btn-skip-rest:hover { background: var(--primary); color: #000; }
+
+        /* Streak & Badges Section */
+        .streak-banner { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+        @media (max-width: 900px) { .streak-banner { grid-template-columns: 1fr 1fr; } }
+        .streak-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            padding: 18px;
+            display: flex;
+            align-items: center;
+            gap: 16px;
+        }
+        .streak-icon { font-size: 2.2rem; }
+        .streak-val { font-size: 1.5rem; font-weight: 800; color: #fff; }
+        .streak-lbl { font-size: 0.75rem; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+
+        .badges-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+        .badge-card {
+            background: var(--bg-card-subtle);
+            border: 1px solid var(--border-color);
+            border-radius: 10px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            transition: all 0.2s;
+        }
+        .badge-card.unlocked { border-color: rgba(0, 240, 204, 0.4); background: rgba(0, 240, 204, 0.05); }
+        .badge-card.locked { opacity: 0.5; filter: grayscale(0.8); }
+        .badge-header { display: flex; align-items: center; justify-content: space-between; }
+        .badge-ico { font-size: 1.6rem; }
+        .badge-status { font-size: 0.68rem; font-weight: 800; padding: 2px 8px; border-radius: 10px; text-transform: uppercase; }
+        .badge-status.unlocked { background: var(--primary); color: #000; }
+        .badge-status.locked { background: #333; color: #888; }
+        .badge-name { font-weight: 700; font-size: 0.92rem; color: #fff; }
+        .badge-desc { font-size: 0.8rem; color: var(--text-muted); line-height: 1.3; }
+
         .toast {
             position: fixed;
             bottom: 24px;
@@ -628,6 +775,25 @@ UNIFIED_DASHBOARD_HTML = """
         <div id="sec-studio" class="page-section active">
             <div class="studio-layout">
                 <div class="video-wrapper">
+                    <!-- Guided Routine Program Bar -->
+                    <div class="routine-bar">
+                        <div class="routine-select-wrap">
+                            <span style="font-size: 1.1rem;">📋</span>
+                            <label style="font-weight:700; font-size:0.82rem; color:var(--text-muted);">PROGRAM:</label>
+                            <select id="routine-select" class="cam-select" onchange="onRoutineSelectChange(this.value)">
+                                <option value="0">⚡ Free Practice (Manual / AI Auto)</option>
+                            </select>
+                        </div>
+                        <div id="routine-hud-badges" style="display: none; align-items: center; gap: 8px;">
+                            <span class="routine-pill" id="r-step-badge">Step 1/5: SQUATS</span>
+                            <span class="routine-pill" id="r-set-badge">Set 1/3</span>
+                            <span class="routine-target" id="r-target-badge">🎯 Target: 10 reps</span>
+                        </div>
+                        <div style="margin-left: auto;">
+                            <button id="btn-sound" class="ai-toggle-btn active" onclick="toggleSound()">🔊 Sound: ON</button>
+                        </div>
+                    </div>
+
                     <div class="video-toolbar">
                         <div class="ex-buttons">
                             <button class="ex-btn active" onclick="switchEx('squat', this)">Squats</button>
@@ -647,6 +813,17 @@ UNIFIED_DASHBOARD_HTML = """
                     <div class="video-display">
                         <canvas id="video-canvas"></canvas>
                         <img id="video-feed-img" src="/video_feed" style="display:none;" alt="FitVision AI Live Stream">
+
+                        <!-- Rest Interval Countdown Overlay -->
+                        <div id="rest-overlay" class="rest-overlay" style="display: none;">
+                            <div class="rest-card">
+                                <div class="rest-badge">REST INTERVAL</div>
+                                <div class="rest-counter" id="rest-timer-val">45</div>
+                                <div class="rest-sec-label">SECONDS REMAINING</div>
+                                <div class="rest-next-step" id="rest-next-step-txt">Next: Set 2 of 3 (10 Squats)</div>
+                                <button class="btn-skip-rest" onclick="skipRestInterval()">Skip Rest ⏩</button>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -697,6 +874,38 @@ UNIFIED_DASHBOARD_HTML = """
         <div id="sec-analytics" class="page-section">
             <h2 style="font-size: 1.4rem; margin-bottom: 16px;">📊 Workout Analytics & Lifetime Performance</h2>
 
+            <!-- Streak & Consistency Banner -->
+            <div class="streak-banner">
+                <div class="streak-card">
+                    <div class="streak-icon">🔥</div>
+                    <div>
+                        <div class="streak-val" id="stat-streak-cur">0 Days</div>
+                        <div class="streak-lbl">Current Streak</div>
+                    </div>
+                </div>
+                <div class="streak-card">
+                    <div class="streak-icon">🏆</div>
+                    <div>
+                        <div class="streak-val" id="stat-streak-max">0 Days</div>
+                        <div class="streak-lbl">Longest Streak</div>
+                    </div>
+                </div>
+                <div class="streak-card">
+                    <div class="streak-icon">📅</div>
+                    <div>
+                        <div class="streak-val" id="stat-streak-week">0 / 4</div>
+                        <div class="streak-lbl">Weekly Target</div>
+                    </div>
+                </div>
+                <div class="streak-card">
+                    <div class="streak-icon">🎖️</div>
+                    <div>
+                        <div class="streak-val" id="stat-streak-badges">0 / 5</div>
+                        <div class="streak-lbl">Milestones</div>
+                    </div>
+                </div>
+            </div>
+
             <div class="analytics-grid">
                 <div class="kpi-box">
                     <div class="kpi-label">Total Sessions</div>
@@ -743,6 +952,11 @@ UNIFIED_DASHBOARD_HTML = """
                     </tbody>
                 </table>
             </div>
+
+            <div class="chart-box" style="margin-top: 24px;">
+                <h3 style="font-size: 1rem; color: var(--text-muted); margin-bottom: 16px;">🎖️ ATHLETE MILESTONES & ACHIEVEMENTS</h3>
+                <div class="badges-grid" id="badges-container"></div>
+            </div>
         </div>
 
         <!-- PAGE 3: AI COACH INSIGHTS -->
@@ -769,6 +983,197 @@ UNIFIED_DASHBOARD_HTML = """
 
     <script>
         let volumeChartInstance = null;
+
+        // ==========================================
+        // WEB AUDIO API SOUND SYNTHESIZER
+        // ==========================================
+        let soundEnabled = true;
+        let audioCtx = null;
+
+        function getAudioContext() {
+            if (!audioCtx) {
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (AudioContextClass) audioCtx = new AudioContextClass();
+            }
+            if (audioCtx && audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+            return audioCtx;
+        }
+
+        function playBeep(freq, duration, type = 'sine', gainVal = 0.15) {
+            if (!soundEnabled) return;
+            try {
+                const ctx = getAudioContext();
+                if (!ctx) return;
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, ctx.currentTime);
+                gain.gain.setValueAtTime(gainVal, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + duration);
+            } catch (e) {}
+        }
+
+        function playRepDing() { playBeep(880, 0.12, 'sine', 0.2); }
+        function playWarningBeep() { playBeep(260, 0.22, 'triangle', 0.25); }
+        function playVictoryChime() {
+            playBeep(523.25, 0.12, 'sine', 0.18);
+            setTimeout(() => playBeep(659.25, 0.12, 'sine', 0.18), 100);
+            setTimeout(() => playBeep(783.99, 0.12, 'sine', 0.18), 200);
+            setTimeout(() => playBeep(1046.50, 0.35, 'triangle', 0.25), 300);
+        }
+        function playRestEndTone() {
+            playBeep(440, 0.1, 'sine', 0.2);
+            setTimeout(() => playBeep(880, 0.25, 'sine', 0.25), 100);
+        }
+
+        function toggleSound() {
+            soundEnabled = !soundEnabled;
+            const btn = document.getElementById('btn-sound');
+            if (soundEnabled) {
+                btn.classList.add('active');
+                btn.innerText = '🔊 Sound: ON';
+                showToast('Audio Cues Enabled');
+                getAudioContext();
+            } else {
+                btn.classList.remove('active');
+                btn.innerText = '🔈 Sound: OFF';
+                showToast('Audio Cues Muted');
+            }
+        }
+
+        // ==========================================
+        // GUIDED ROUTINE PROGRAM STATE MACHINE
+        // ==========================================
+        let allRoutines = [];
+        let activeRoutine = null;
+        let routineStepIdx = 0;
+        let routineCurrentSet = 1;
+        let restIntervalTimer = null;
+        let restSecsRemaining = 0;
+        let prevRepCounter = 0;
+        let prevScoreVal = 100;
+
+        async function loadRoutines() {
+            try {
+                const res = await fetch('/api/routines');
+                allRoutines = await res.json();
+                const sel = document.getElementById('routine-select');
+                sel.innerHTML = '<option value="0">⚡ Free Practice (Manual / AI Auto)</option>';
+                allRoutines.forEach(r => {
+                    const opt = document.createElement('option');
+                    opt.value = r.id;
+                    opt.innerText = `📋 ${r.name} (${r.items.length} Exercises, ~${r.estimated_minutes}m)`;
+                    sel.appendChild(opt);
+                });
+            } catch (e) {}
+        }
+
+        async function onRoutineSelectChange(routineId) {
+            routineId = parseInt(routineId);
+            if (routineId === 0) {
+                activeRoutine = null;
+                document.getElementById('routine-hud-badges').style.display = 'none';
+                showToast('Switched to Free Workout Mode');
+                return;
+            }
+
+            activeRoutine = allRoutines.find(r => r.id === routineId);
+            if (!activeRoutine || !activeRoutine.items || activeRoutine.items.length === 0) return;
+
+            routineStepIdx = 0;
+            routineCurrentSet = 1;
+            document.getElementById('routine-hud-badges').style.display = 'flex';
+            await startRoutineStep(routineStepIdx, routineCurrentSet);
+            showToast(`Started Program: ${activeRoutine.name}`);
+        }
+
+        async function startRoutineStep(stepIdx, setNum) {
+            const step = activeRoutine.items[stepIdx];
+            if (!step) return;
+
+            await switchEx(step.exercise_name, null);
+            await fetch('/api/reset_reps', {method: 'POST'});
+            prevRepCounter = 0;
+
+            const totalSteps = activeRoutine.items.length;
+            document.getElementById('r-step-badge').innerText = `Step ${stepIdx + 1}/${totalSteps}: ${step.exercise_name.toUpperCase()}`;
+            document.getElementById('r-set-badge').innerText = `Set ${setNum}/${step.target_sets}`;
+            document.getElementById('r-target-badge').innerText = `🎯 Target: ${step.target_reps} reps`;
+        }
+
+        function checkRoutineProgression(currentReps) {
+            if (!activeRoutine) return;
+            const step = activeRoutine.items[routineStepIdx];
+            if (!step) return;
+
+            if (currentReps >= step.target_reps && !restIntervalTimer) {
+                playVictoryChime();
+                showToast(`🏆 Set ${routineCurrentSet} Completed! Take a breather.`);
+                triggerRestInterval(step.rest_seconds);
+            }
+        }
+
+        function triggerRestInterval(durationSeconds) {
+            restSecsRemaining = durationSeconds;
+            document.getElementById('rest-timer-val').innerText = restSecsRemaining;
+            document.getElementById('rest-overlay').style.display = 'flex';
+
+            const step = activeRoutine.items[routineStepIdx];
+            let nextInfo = '';
+            if (routineCurrentSet < step.target_sets) {
+                nextInfo = `Next: Set ${routineCurrentSet + 1} of ${step.target_sets} (${step.target_reps} ${step.exercise_name}s)`;
+            } else if (routineStepIdx + 1 < activeRoutine.items.length) {
+                const nextStep = activeRoutine.items[routineStepIdx + 1];
+                nextInfo = `Next: Step ${routineStepIdx + 2} (${nextStep.exercise_name.toUpperCase()})`;
+            } else {
+                nextInfo = `Next: Workout Complete! Finishing session.`;
+            }
+            document.getElementById('rest-next-step-txt').innerText = nextInfo;
+
+            if (restIntervalTimer) clearInterval(restIntervalTimer);
+            restIntervalTimer = setInterval(() => {
+                restSecsRemaining--;
+                document.getElementById('rest-timer-val').innerText = restSecsRemaining;
+                if (restSecsRemaining <= 0) {
+                    finishRestInterval();
+                }
+            }, 1000);
+        }
+
+        function skipRestInterval() {
+            finishRestInterval();
+        }
+
+        async function finishRestInterval() {
+            if (restIntervalTimer) {
+                clearInterval(restIntervalTimer);
+                restIntervalTimer = null;
+            }
+            document.getElementById('rest-overlay').style.display = 'none';
+            playRestEndTone();
+
+            const step = activeRoutine.items[routineStepIdx];
+            if (routineCurrentSet < step.target_sets) {
+                routineCurrentSet++;
+                await startRoutineStep(routineStepIdx, routineCurrentSet);
+            } else if (routineStepIdx + 1 < activeRoutine.items.length) {
+                routineStepIdx++;
+                routineCurrentSet = 1;
+                await startRoutineStep(routineStepIdx, routineCurrentSet);
+            } else {
+                activeRoutine = null;
+                document.getElementById('routine-hud-badges').style.display = 'none';
+                document.getElementById('routine-select').value = '0';
+                await saveSession();
+                showToast('🎉 CONGRATULATIONS! You completed the entire workout routine!');
+            }
+        }
 
         function showTab(tabName, btn) {
             document.querySelectorAll('.page-section').forEach(s => s.classList.remove('active'));
@@ -896,6 +1301,21 @@ UNIFIED_DASHBOARD_HTML = """
                 document.getElementById('kpi-last-score').innerText = data.last_score !== '--' ? data.last_score + '%' : '--';
                 document.getElementById('coach-tip').innerText = '💡 ' + data.tip;
 
+                // Auditory rep feedback
+                if (data.reps > prevRepCounter) {
+                    playRepDing();
+                    prevRepCounter = data.reps;
+                    checkRoutineProgression(data.reps);
+                } else if (data.reps < prevRepCounter) {
+                    prevRepCounter = data.reps;
+                }
+
+                // Auditory form warning feedback
+                if (data.live_score < 65 && prevScoreVal >= 65) {
+                    playWarningBeep();
+                }
+                prevScoreVal = data.live_score;
+
                 let diagHtml = '';
                 if (data.metrics) {
                     data.metrics.forEach(m => {
@@ -922,6 +1342,35 @@ UNIFIED_DASHBOARD_HTML = """
                 document.getElementById('stat-reps').innerText = ov.lifetime_reps || 0;
                 document.getElementById('stat-form').innerText = (ov.overall_form_avg || 100).toFixed(1) + '%';
                 document.getElementById('stat-time').innerText = Math.round((ov.lifetime_duration_seconds || 0) / 60) + 'm';
+
+                // Streak & Consistency Metrics
+                if (data.streaks) {
+                    const st = data.streaks;
+                    document.getElementById('stat-streak-cur').innerText = st.current_streak + ' Days';
+                    document.getElementById('stat-streak-max').innerText = st.longest_streak + ' Days';
+                    document.getElementById('stat-streak-week').innerText = `${st.this_week_workouts} / ${st.weekly_goal}`;
+                    document.getElementById('stat-streak-badges').innerText = `${st.unlocked_count} / ${st.total_achievements}`;
+
+                    // Milestones Badges Grid
+                    const bCont = document.getElementById('badges-container');
+                    if (bCont && st.achievements) {
+                        let bHtml = '';
+                        st.achievements.forEach(b => {
+                            const isUnl = b.unlocked;
+                            bHtml += `
+                                <div class="badge-card ${isUnl ? 'unlocked' : 'locked'}">
+                                    <div class="badge-header">
+                                        <div class="badge-ico">${b.badge}</div>
+                                        <div class="badge-status ${isUnl ? 'unlocked' : 'locked'}">${isUnl ? 'UNLOCKED' : 'LOCKED'}</div>
+                                    </div>
+                                    <div class="badge-name">${b.title}</div>
+                                    <div class="badge-desc">${b.desc}</div>
+                                </div>
+                            `;
+                        });
+                        bCont.innerHTML = bHtml;
+                    }
+                }
 
                 // Chart: Volume by exercise
                 const ctx = document.getElementById('volumeChart').getContext('2d');
@@ -978,6 +1427,12 @@ UNIFIED_DASHBOARD_HTML = """
 
             } catch (e) {}
         }
+
+        // Initialize routines and analytics on load
+        window.addEventListener('DOMContentLoaded', () => {
+            loadRoutines();
+            loadAnalytics();
+        });
     </script>
 </body>
 </html>
@@ -999,6 +1454,9 @@ routes = [
     Route("/api/save_session", api_save_session, methods=["POST"]),
     Route("/api/analytics", api_analytics),
     Route("/api/export_csv", api_export_csv),
+    Route("/api/routines", api_routines),
+    Route("/api/routines/{id:int}", api_routine_detail),
+    Route("/api/streaks", api_streaks),
 ]
 
 app = Starlette(routes=routes)

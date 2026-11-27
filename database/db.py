@@ -1,6 +1,6 @@
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional
 
 
@@ -51,9 +51,107 @@ def init_db(db_path: str = DEFAULT_DB_PATH):
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (session_id) REFERENCES workout_sessions(id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS routines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            description TEXT,
+            category TEXT DEFAULT 'Full Body',
+            estimated_minutes INTEGER DEFAULT 15,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS routine_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            routine_id INTEGER NOT NULL,
+            step_order INTEGER NOT NULL,
+            exercise_name TEXT NOT NULL,
+            target_sets INTEGER NOT NULL DEFAULT 3,
+            target_reps INTEGER NOT NULL DEFAULT 10,
+            rest_seconds INTEGER NOT NULL DEFAULT 45,
+            FOREIGN KEY (routine_id) REFERENCES routines(id) ON DELETE CASCADE
+        );
     """)
 
     conn.commit()
+    conn.close()
+
+    seed_default_routines(db_path)
+
+
+def seed_default_routines(db_path: str = DEFAULT_DB_PATH):
+    """Populate default guided exercise programs if routines table is empty."""
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM routines")
+    count = cursor.fetchone()[0]
+
+    if count == 0:
+        default_programs = [
+            {
+                "name": "Full Body Hypertrophy",
+                "description": "Comprehensive balanced muscle stimulation targeting all major kinetic chains.",
+                "category": "Full Body",
+                "estimated_minutes": 20,
+                "items": [
+                    {"step_order": 1, "exercise_name": "squat", "target_sets": 3, "target_reps": 10, "rest_seconds": 45},
+                    {"step_order": 2, "exercise_name": "pushup", "target_sets": 3, "target_reps": 12, "rest_seconds": 45},
+                    {"step_order": 3, "exercise_name": "lunge", "target_sets": 3, "target_reps": 10, "rest_seconds": 45},
+                    {"step_order": 4, "exercise_name": "bicep_curl", "target_sets": 3, "target_reps": 12, "rest_seconds": 30},
+                    {"step_order": 5, "exercise_name": "shoulder_press", "target_sets": 3, "target_reps": 10, "rest_seconds": 45},
+                ],
+            },
+            {
+                "name": "Leg & Core Blitz",
+                "description": "High-intensity quad, hamstring, and glute volume with knee alignment tracking.",
+                "category": "Lower Body",
+                "estimated_minutes": 15,
+                "items": [
+                    {"step_order": 1, "exercise_name": "squat", "target_sets": 4, "target_reps": 12, "rest_seconds": 45},
+                    {"step_order": 2, "exercise_name": "lunge", "target_sets": 3, "target_reps": 10, "rest_seconds": 45},
+                    {"step_order": 3, "exercise_name": "squat", "target_sets": 2, "target_reps": 15, "rest_seconds": 30},
+                ],
+            },
+            {
+                "name": "Upper Body Sculpt",
+                "description": "Chest, shoulder stability, and bicep hypertrophy program with elbow tracking.",
+                "category": "Upper Body",
+                "estimated_minutes": 15,
+                "items": [
+                    {"step_order": 1, "exercise_name": "pushup", "target_sets": 4, "target_reps": 12, "rest_seconds": 45},
+                    {"step_order": 2, "exercise_name": "shoulder_press", "target_sets": 3, "target_reps": 10, "rest_seconds": 45},
+                    {"step_order": 3, "exercise_name": "bicep_curl", "target_sets": 3, "target_reps": 12, "rest_seconds": 30},
+                ],
+            },
+            {
+                "name": "Quick 10-Min Form Primer",
+                "description": "Rapid movement calibration routine to refine joint kinematics and posture.",
+                "category": "Mobility & Primer",
+                "estimated_minutes": 10,
+                "items": [
+                    {"step_order": 1, "exercise_name": "squat", "target_sets": 2, "target_reps": 8, "rest_seconds": 30},
+                    {"step_order": 2, "exercise_name": "pushup", "target_sets": 2, "target_reps": 8, "rest_seconds": 30},
+                    {"step_order": 3, "exercise_name": "bicep_curl", "target_sets": 2, "target_reps": 10, "rest_seconds": 30},
+                ],
+            },
+        ]
+
+        for prog in default_programs:
+            cursor.execute(
+                "INSERT INTO routines (name, description, category, estimated_minutes) VALUES (?, ?, ?, ?)",
+                (prog["name"], prog["description"], prog["category"], prog["estimated_minutes"]),
+            )
+            r_id = cursor.lastrowid
+            for item in prog["items"]:
+                cursor.execute(
+                    """
+                    INSERT INTO routine_items (routine_id, step_order, exercise_name, target_sets, target_reps, rest_seconds)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (r_id, item["step_order"], item["exercise_name"], item["target_sets"], item["target_reps"], item["rest_seconds"]),
+                )
+
+        conn.commit()
     conn.close()
 
 
@@ -234,3 +332,178 @@ def get_ai_coaching_insights(user_id: int, db_path: str = DEFAULT_DB_PATH) -> Li
                 insights.append(f"Elbow swing flagged in {cnt} bicep curl sets. Pin your elbows strictly to your ribcage and lighten load by 10% to eliminate momentum.")
 
     return insights
+
+
+def get_all_routines(db_path: str = DEFAULT_DB_PATH) -> List[Dict[str, Any]]:
+    """Retrieve all available guided workout programs with their individual exercise steps."""
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT * FROM routines ORDER BY id ASC")
+        routine_rows = [dict(r) for r in cursor.fetchall()]
+
+        for r in routine_rows:
+            cursor.execute(
+                """
+                SELECT id, step_order, exercise_name, target_sets, target_reps, rest_seconds
+                FROM routine_items
+                WHERE routine_id = ?
+                ORDER BY step_order ASC
+                """,
+                (r["id"],),
+            )
+            r["items"] = [dict(item) for item in cursor.fetchall()]
+
+        return routine_rows
+    finally:
+        conn.close()
+
+
+def get_routine_by_id(routine_id: int, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str, Any]]:
+    """Retrieve a single guided workout routine with ordered exercises."""
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT * FROM routines WHERE id = ?", (routine_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        routine = dict(row)
+        cursor.execute(
+            """
+            SELECT id, step_order, exercise_name, target_sets, target_reps, rest_seconds
+            FROM routine_items
+            WHERE routine_id = ?
+            ORDER BY step_order ASC
+            """,
+            (routine_id,),
+        )
+        routine["items"] = [dict(item) for item in cursor.fetchall()]
+        return routine
+    finally:
+        conn.close()
+
+
+def calculate_user_streak_and_achievements(user_id: int, db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
+    """
+    Calculate workout consistency streaks, weekly compliance, and milestone achievements.
+    """
+    init_db(db_path)
+    conn = get_db_connection(db_path)
+    cursor = conn.cursor()
+
+    try:
+        # Retrieve all distinct workout dates in ascending order
+        cursor.execute(
+            """
+            SELECT DISTINCT substr(start_time, 1, 10) as workout_date
+            FROM workout_sessions
+            WHERE user_id = ?
+            ORDER BY workout_date ASC
+            """,
+            (user_id,),
+        )
+        date_rows = [r["workout_date"] for r in cursor.fetchall()]
+
+        dates = []
+        for d_str in date_rows:
+            try:
+                clean_d = d_str.split("T")[0]
+                dates.append(datetime.strptime(clean_d, "%Y-%m-%d").date())
+            except Exception:
+                continue
+
+        dates = sorted(list(set(dates)))
+        today = datetime.now().date()
+
+        current_streak = 0
+        longest_streak = 0
+
+        if dates:
+            last_date = dates[-1]
+            if last_date == today or last_date == today - timedelta(days=1):
+                streak_count = 1
+                curr = last_date
+                for prev in reversed(dates[:-1]):
+                    if prev == curr - timedelta(days=1):
+                        streak_count += 1
+                        curr = prev
+                    else:
+                        break
+                current_streak = streak_count
+            else:
+                current_streak = 0
+
+            longest = 1
+            running = 1
+            for i in range(1, len(dates)):
+                if dates[i] == dates[i-1] + timedelta(days=1):
+                    running += 1
+                    longest = max(longest, running)
+                else:
+                    running = 1
+            longest_streak = max(longest_streak, longest)
+
+        start_of_week = today - timedelta(days=today.weekday())
+        this_week_workouts = sum(1 for d in dates if d >= start_of_week)
+
+        summary = get_analytics_summary(user_id, db_path)
+        ov = summary.get("overall", {})
+        total_sessions = ov.get("total_sessions", 0)
+        lifetime_reps = ov.get("lifetime_reps", 0)
+        overall_form = ov.get("overall_form_avg", 0.0)
+
+        achievements = [
+            {
+                "id": "first_rep",
+                "badge": "🥉",
+                "title": "First Step",
+                "desc": "Complete your first recorded workout session.",
+                "unlocked": total_sessions >= 1,
+            },
+            {
+                "id": "century_club",
+                "badge": "🥈",
+                "title": "Century Club",
+                "desc": "Accumulate 100+ lifetime repetitions across exercises.",
+                "unlocked": lifetime_reps >= 100,
+            },
+            {
+                "id": "streak_warrior",
+                "badge": "⚡",
+                "title": "Streak Warrior",
+                "desc": "Maintain a 3-day consecutive workout streak.",
+                "unlocked": longest_streak >= 3,
+            },
+            {
+                "id": "form_perfectionist",
+                "badge": "💎",
+                "title": "Form Master",
+                "desc": "Achieve a lifetime average form score of 90% or higher.",
+                "unlocked": total_sessions >= 2 and overall_form >= 90.0,
+            },
+            {
+                "id": "iron_athlete",
+                "badge": "🥇",
+                "title": "Iron Athlete",
+                "desc": "Reach 500+ lifetime repetitions.",
+                "unlocked": lifetime_reps >= 500,
+            },
+        ]
+
+        return {
+            "current_streak": current_streak,
+            "longest_streak": longest_streak,
+            "total_active_days": len(dates),
+            "this_week_workouts": this_week_workouts,
+            "weekly_goal": 4,
+            "achievements": achievements,
+            "unlocked_count": sum(1 for a in achievements if a["unlocked"]),
+            "total_achievements": len(achievements),
+        }
+    finally:
+        conn.close()
