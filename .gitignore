@@ -4,3 +4,16 @@ __pycache__/
 *.db
 .env
 pose_landmarker_lite.task
+
+# Academic reports, research paper, presentation, and helper scripts
+*.pdf
+*.docx
+*.pptx
+docs/FITVISION_AI_RESEARCH_PAPER.md
+docs/fig_*.png
+docs/jecrc_logo.png
+docs/sample_pptx_img_*
+docs/master_bg_image.png
+docs/camera_select_screenshot.png
+docs/dashboard_screenshot.png
+scripts/
