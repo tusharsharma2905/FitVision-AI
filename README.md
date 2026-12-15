@@ -48,6 +48,12 @@ FitVision AI/
 ├── dataset/                   # CVAT annotation schema, manifest & stratified split utilities
 ├── docs/
 │   └── CVAT_ANNOTATION_GUIDELINES.md
+├── public/                    # Static browser-native edition for Vercel / GitHub Pages
+│   ├── index.html             # Unified dark web studio UI
+│   ├── app.js                 # MediaPipe Tasks Vision (WASM/WebGL) + webcam pipeline
+│   ├── exercises.js           # Client-side biomechanical FSMs & Auto-AI recognizer
+│   └── storage.js             # Browser localStorage persistence, streaks & CSV export
+├── vercel.json                # Static Vercel deployment configuration (`outputDirectory: public`)
 ├── run_fast_web.bat           # Launch unified web server (Windows)
 ├── run_desktop.bat            # Launch desktop OpenCV coach (Windows)
 ├── run_dashboard.bat          # Launch Streamlit dashboard (Windows)
@@ -108,6 +114,14 @@ streamlit run app.py
 ```bash
 python ml/train.py
 ```
+
+### 4. Deploying Publicly on Vercel (Free Static Edge Edition)
+
+The `public/` folder runs **MediaPipe PoseLandmarker (`@mediapipe/tasks-vision`)** and all 5 biomechanical state machines directly inside each visitor's browser via WebAssembly/WebGL and `getUserMedia`—meaning zero server video lag and 100% free hosting:
+
+1. Push this repository to GitHub (already configured with `vercel.json`).
+2. Go to [vercel.com/new](https://vercel.com/new) and import `tusharsharma2905/FitVision-AI`.
+3. Leave Framework Preset as **Other** (Vercel automatically picks up `outputDirectory: "public"` from `vercel.json`) and click **Deploy**.
 
 ---
 
